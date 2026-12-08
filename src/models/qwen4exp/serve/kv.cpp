@@ -114,9 +114,16 @@ bool QfnEngine::move_routed_below(int64_t first, const char* why, std::string& e
 }
 
 bool QfnEngine::rescue_tail_mmap(int64_t first, std::string& e) {
-    if (multi_gpu || !xq_across || src.complement_ready() || first <= 0 || first >= xcache.slots()) return true;
+    if (multi_gpu || !xq_across || first <= 0 || first >= xcache.slots()) return true;
+    const bool comp = src.complement_ready();
+    int64_t safe_loan_from = first;
+    if (comp && !pf_parts.empty() && pf_parts[0].first >= 0) {
+        int64_t dummy_c = 0;
+        safe_loan_from = std::min<int64_t>({first, (int64_t) pf_parts[0].first, (int64_t) loan_plan(first, dummy_c)});
+    }
     const auto t0 = Clock::now();
-    const size_t blob = (size_t) basalt::kernels::cpu::expert_layout().blob_bytes(0);
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const size_t blob = (size_t) lay.blob_bytes(0);
     struct Item { float sc; int32_t rk; size_t idx; int32_t slot; };
     std::vector<Item> tail, head;
     tail.reserve((size_t) (xcache.slots() - first));
@@ -129,26 +136,87 @@ bool QfnEngine::rescue_tail_mmap(int64_t first, std::string& e) {
         if (sl >= first) tail.push_back(it);
         else head.push_back(it);
     }
-    const size_t n = std::min(tail.size(), head.size());
-    if (n == 0) return true;
+    if (tail.empty() || head.empty()) return true;
     std::sort(tail.begin(), tail.end(), [](const Item& a, const Item& b) {
         return a.sc != b.sc ? a.sc > b.sc : a.rk < b.rk;
     });
-    std::partial_sort(head.begin(), head.begin() + (ptrdiff_t) n, head.end(), [](const Item& a, const Item& b) {
+    std::sort(head.begin(), head.end(), [](const Item& a, const Item& b) {
         return a.sc != b.sc ? a.sc < b.sc : a.rk > b.rk;
     });
-    int64_t moved = 0;
-    for (size_t k = 0; k < n; ++k) {
-        const Item& hot = tail[k];
-        const Item& cold = head[k];
+    std::vector<uint8_t> head_used(head.size(), 0);
+    int64_t moved = 0, xchg_moved = 0;
+    size_t hi_any = 0, hi_ram = 0;
+    for (const Item& hot : tail) {
+        const int64_t hl = (int64_t) hot.idx / g.n_expert, he = (int64_t) hot.idx % g.n_expert;
+        const bool hot_ram = comp && src.has_resident(hl, he);
+        size_t pick = head.size();
+        if (!comp) {
+            while (hi_any < head.size() && head_used[hi_any]) ++hi_any;
+            pick = hi_any;
+        } else if (hot_ram) {
+            // Hot has a RAM copy: can pair with any cold that already has RAM OR sits below safe_loan_from (RAM exchange).
+            while (hi_any < head.size()) {
+                if (!head_used[hi_any]) {
+                    const Item& c = head[hi_any];
+                    const int64_t cl = (int64_t) c.idx / g.n_expert, ce = (int64_t) c.idx % g.n_expert;
+                    if (src.has_resident(cl, ce) ||
+                        (c.slot < safe_loan_from && lay.blob_bytes(hl) == lay.blob_bytes(cl))) {
+                        pick = hi_any;
+                        break;
+                    }
+                }
+                ++hi_any;
+            }
+        } else {
+            // Hot has no RAM copy: only pair with cold below safe_loan_from that already has a RAM copy.
+            while (hi_ram < head.size()) {
+                if (!head_used[hi_ram]) {
+                    const Item& c = head[hi_ram];
+                    const int64_t cl = (int64_t) c.idx / g.n_expert, ce = (int64_t) c.idx % g.n_expert;
+                    if (c.slot < safe_loan_from && src.has_resident(cl, ce)) {
+                        pick = hi_ram;
+                        break;
+                    }
+                }
+                ++hi_ram;
+            }
+        }
+        if (pick >= head.size()) {
+            if (!comp || hot_ram) break;
+            continue;
+        }
+        const Item& cold = head[pick];
         const bool better = hot.sc != cold.sc ? (hot.sc > cold.sc) : (hot.rk < cold.rk);
-        if (!better) break;
+        if (!better) {
+            if (!comp || hot_ram) break;
+            continue;
+        }
+        const int64_t cl = (int64_t) cold.idx / g.n_expert, ce = (int64_t) cold.idx % g.n_expert;
+        if (comp && !src.has_resident(cl, ce)) {
+            if (!src.spare_release(hl, he)) continue;
+            uint64_t off = 0;
+            uint8_t* dst = src.spare_take(cl, off);
+            if (dst == nullptr) {
+                e = "kv_rescue: spare_take failed after spare_release";
+                return false;
+            }
+            if (cudaMemcpyAsync(dst, xcache.device_slot(cold.slot), (size_t) lay.blob_bytes(cl),
+                                cudaMemcpyDeviceToHost, adapt_stream) != cudaSuccess) {
+                e = std::string("kv_rescue D2H copy: ") + cudaGetErrorString(cudaGetLastError());
+                return false;
+            }
+            if (!src.spare_land(cl, ce, off)) {
+                e = "kv_rescue: spare_land failed";
+                return false;
+            }
+            ++xchg_moved;
+        }
         if (cudaMemcpyAsync(xcache.device_slot(cold.slot), xcache.device_slot(hot.slot), blob,
                             cudaMemcpyDeviceToDevice, adapt_stream) != cudaSuccess) {
             e = std::string("kv_rescue D2D copy: ") + cudaGetErrorString(cudaGetLastError());
             return false;
         }
-        // Swap slot ownership: hot moves below `first`, cold gets evicted when caller drops slots >= first.
+        head_used[pick] = 1;
         host_res[hot.idx] = cold.slot;
         host_res[cold.idx] = hot.slot;
         ++moved;
@@ -158,8 +226,8 @@ bool QfnEngine::rescue_tail_mmap(int64_t first, std::string& e) {
             e = std::string("kv_rescue sync: ") + cudaGetErrorString(cudaGetLastError());
             return false;
         }
-        basalt::log::info("basalt batch", "elastic KV rescue: moved %lld hot experts below slot %lld (%.2f ms)",
-                          (long long) moved, (long long) first,
+        basalt::log::info("basalt batch", "elastic KV rescue: moved %lld hot experts below slot %lld (%lld ram-xchg, %.2f ms)",
+                          (long long) moved, (long long) first, (long long) xchg_moved,
                           std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
     }
     return true;

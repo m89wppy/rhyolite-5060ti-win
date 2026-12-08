@@ -171,7 +171,11 @@ public:
     /// the OS queued behind it (a worker taken off this core in the middle of its task when the threads outnumber the
     /// cores, or another program's) waits at most this long.  With nothing else runnable the yield returns at once.
     /// Between the yields the spin makes no system call: one per check would draw power the cores still working lack.
+#if defined(_WIN32)
+    static constexpr std::chrono::microseconds kYieldEvery{250};
+#else
     static constexpr std::chrono::microseconds kYieldEvery{50};
+#endif
     /// A pool wait that sees no completion for this long is a bug; the engine stops with a message instead of
     /// spinning forever, and the server starts it again.
     static constexpr std::chrono::seconds kStall{60};

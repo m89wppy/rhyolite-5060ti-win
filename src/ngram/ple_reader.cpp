@@ -1,6 +1,7 @@
 // src/ngram/ple_reader.cpp - see include/basalt/ngram/ple_reader.hpp.
 #include "basalt/ngram/ple_reader.hpp"
 
+#include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/spin_wait.hpp"
 #include "basalt/log.hpp"
@@ -570,6 +571,11 @@ struct PleReader::Impl {
         }
 
         if (!lock_pages || locked) return;
+        if (basalt::core::exp_flag("ple_nolock", 0.0) != 0.0) {
+            if (ram_region != nullptr)
+                basalt::log::info("basalt", "PLE table staged in RAM (ple_nolock=1, skipping VirtualLock/mlock)");
+            return;
+        }
 
         if (ram_region != nullptr) {
             if (ram_backing == platform::RegionBacking::LargePages) {

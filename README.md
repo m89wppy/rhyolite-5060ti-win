@@ -1,4 +1,9 @@
-# Rhyolite
+# Rhyolite — RTX 5060 Ti 16 GB Windows Edition (`sm_120`)
+
+> **Windows 11 + RTX 5060 Ti 16 GB + Ryzen 5 5600 (Zen 3) fork** of [Nesbesss/rhyolite](https://github.com/Nesbesss/rhyolite) with unrotated QAT NVFP4 256K KV cache (`+112%` vs stock Basalt at 256K, up to `297 t/s` @ 260K / `363 t/s` think / `497 t/s` peak), RAM-mode `kv_rescue`, Win32 `HIGH_PRIORITY_CLASS` + 1 ms timer + `K32QueryWorkingSetEx` warming, and 1-click Windows launchers.
+> 👉 **Start here:** **[WINDOWS_5060TI.md](WINDOWS_5060TI.md)** | Precompiled Windows `sm_120` binary: **[Releases](../../releases)**
+
+---
 
 **Run Qwen4-35B-A3B locally at up to ~258–585 tokens/sec on a single RTX 50-series GPU — with 100% exact quality and ~5 GB RAM.**
 

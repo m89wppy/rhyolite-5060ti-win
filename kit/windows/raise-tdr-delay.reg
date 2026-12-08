@@ -1,0 +1,7 @@
+Windows Registry Editor Version 5.00
+
+; Optional: raise Windows WDDM GPU TDR timeout from 2s to 30s (reboot required)
+; Useful only if heavy desktop GPU workloads collide with 256K prefills.
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\GraphicsDrivers]
+"TdrDelay"=dword:0000001e
+"TdrDdiDelay"=dword:0000001e

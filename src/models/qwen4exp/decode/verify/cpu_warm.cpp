@@ -3,6 +3,9 @@
 #include "cpu_warm.hpp"
 #if defined(__linux__)
 #include <sys/mman.h>
+#elif defined(_WIN32)
+#include "basalt/platform/win.hpp"
+#include <psapi.h>
 #endif
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -89,6 +92,24 @@ static bool blob_in_ram(const uint8_t* p, size_t bytes) {
     for (size_t i = 0; i < np; ++i) all &= vec[i];
     return (all & 1u) != 0;
 }
+#elif defined(_WIN32)
+static bool blob_in_ram(const uint8_t* p, size_t bytes) {
+    if (p == nullptr || bytes == 0) return false;
+    const uintptr_t a0 = (uintptr_t) p & ~uintptr_t(4095u);
+    const uintptr_t a1 = ((uintptr_t) p + bytes + 4095u) & ~uintptr_t(4095u);
+    const size_t np = (size_t) ((a1 - a0) >> 12);
+    if (np == 0 || np > 2048) return false;
+    PSAPI_WORKING_SET_EX_INFORMATION ws[2048];
+    for (size_t i = 0; i < np; ++i) {
+        ws[i].VirtualAddress = (PVOID) (a0 + (i << 12));
+        ws[i].VirtualAttributes.Flags = 0;
+    }
+    if (!K32QueryWorkingSetEx(GetCurrentProcess(), ws, (DWORD) (np * sizeof(PSAPI_WORKING_SET_EX_INFORMATION))))
+        return false;
+    for (size_t i = 0; i < np; ++i)
+        if (!ws[i].VirtualAttributes.Valid) return false;
+    return true;
+}
 #endif
 
 // every token's top k (softmax weights over them), summed per predicted expert only the CPU holds; the likeliest
@@ -134,7 +155,7 @@ void warm_select(CpuWarm& c, int warm_mmap) {
     int ncold = 0;
     for (int i = 0; i < nb; ++i) {
         const uint8_t* p = c.src->resident_blob(c.layer, best[i]);
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
         if (p == nullptr && warm_mmap > 0) {
             const uint8_t* mp = c.src->mapped_blob_ro(c.layer, best[i]);
             if (mp != nullptr) {

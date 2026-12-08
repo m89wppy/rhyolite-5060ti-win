@@ -15,7 +15,11 @@ namespace basalt::core {
 
 class SpinWait {
 public:
+#if defined(_WIN32)
+    static constexpr std::chrono::microseconds kYieldAfter{250};
+#else
     static constexpr std::chrono::microseconds kYieldAfter{50};
+#endif
 
     /// One check: a pause, or a yield once the wait has run past kYieldAfter.  The clock starts at the first check
     /// and is read every 64 checks until the wait yields.

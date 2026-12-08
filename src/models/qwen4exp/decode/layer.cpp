@@ -1,6 +1,7 @@
 
 // src/models/qwen4exp/decode/layer.cpp - the GDN layer, composed.  See the header for the operation order and its traps.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
@@ -569,7 +570,8 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         st.kv_int8 = false;
         st.kv_q4 = false;
     }
-    st.kv_rot = st.kv_q4 || st.kv_k8v5;   // K8V4 rotates only V (below); K8V5 rotates K, V and Q
+    static const bool kv_nvfp4_norot = basalt::core::exp_flag("kv_nvfp4_norot", 1.0) != 0.0;
+    st.kv_rot = (st.kv_q4 && !(st.kv_fp4 && kv_nvfp4_norot)) || st.kv_k8v5;   // K8V4 rotates only V (below); K8V5 rotates K, V and Q; Qwen4 QAT NVFP4 defaults unrotated
     st.kv_mode = p.mode;
     st.n_slots = p.slots;
     const uint64_t rows = (uint64_t) p.slots * s.n_head_kv * s.page_size;   // VRAM rows: the slots
@@ -949,7 +951,8 @@ uint64_t qsa_prompt_layout(const ModelGeometry& g, int64_t max_cells, uint8_t* b
         st.kv_int8 = false;
         st.kv_q4 = false;
     }
-    st.kv_rot = st.kv_q4 || st.kv_k8v5;
+    static const bool kv_nvfp4_norot_p = basalt::core::exp_flag("kv_nvfp4_norot", 1.0) != 0.0;
+    st.kv_rot = (st.kv_q4 && !(st.kv_fp4 && kv_nvfp4_norot_p)) || st.kv_k8v5;
     st.kv_mode = 0;
     st.n_slots = pages;
     const uint64_t rows = (uint64_t) pages * s.n_head_kv * s.page_size;

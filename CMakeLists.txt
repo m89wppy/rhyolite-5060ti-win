@@ -136,10 +136,20 @@ endfunction()
 # alone because -mavx2 and -mavx512* do not enable BMI2 either, so that branch is out on both platforms.
 if(MSVC)
   set(_isa_avx512_flags "/arch:AVX512;-D__F16C__=1;-D__AVX512VNNI__=1;-D__AVX512VBMI__=1")
-  set(_isa_avx2_flags "/arch:AVX2;-D__F16C__=1")
-  set(_isa_avxvnni_flags "/arch:AVX2;-D__F16C__=1")
-  set(_isa_avxvnniint8_flags "/arch:AVX2;-D__F16C__=1")
-  set(_isa_avx1_flags "/arch:AVX")
+  set(_isa_avx2_flags "/arch:AVX2;/favor:AMD64;-D__F16C__=1")
+  set(_isa_avxvnni_flags "/arch:AVX2;/favor:AMD64;-D__F16C__=1")
+  set(_isa_avxvnniint8_flags "/arch:AVX2;/favor:AMD64;-D__F16C__=1")
+  set(_isa_avx1_flags "/arch:AVX;/favor:AMD64")
+  # Specialize hot host/dispatch/warming/PLE/quants translation units for AMD Zen 3 (AVX2/FMA/F16C)
+  set_source_files_properties(
+    src/models/qwen4exp/decode/verify/cpu_warm.cpp
+    src/models/qwen4exp/decode/verify/execution.cpp
+    src/models/qwen4exp/serve/tiers.cpp
+    src/models/qwen4exp/serve/qfn_solo.cpp
+    src/kernels/cpu/pool.cpp
+    src/ngram/ple_reader.cpp
+    src/kernels/cpu/ggml/ggml_quants.c
+    PROPERTIES COMPILE_OPTIONS "${_isa_avx2_flags}")
 else()
   set(_isa_avx512_flags "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma")
   set(_isa_avx2_flags "-mavx2;-mfma;-mf16c")

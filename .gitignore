@@ -13,4 +13,5 @@ __pycache__/
 /packs/
 /mtp/
 /.ccache/
+profiles/learned.prof
 .DS_Store
