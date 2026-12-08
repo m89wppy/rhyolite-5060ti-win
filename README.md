@@ -26,6 +26,20 @@ Prebuilt Windows binaries are available in [Releases](../../releases).
 
 Default launcher settings: 256K max context, NVFP4 KV cache, DFlash 2 drafter, `--vram-reserve-mib 500`, `--resident-budget-gib 8.0`, `--ple-io direct`, `--vision dynamic` (vision encoder stays in pinned RAM until an image is sent).
 
+## Compatibility & why it may not start
+
+This build is stripped and tuned for one specific machine (RTX 5060 Ti 16 GB, Ryzen 5 5600, 32 GB RAM, Windows 11). If you run it on different hardware or a fresh OS install, expect the following limits:
+
+- **GPU must be RTX 50-series (`sm_120`)**: binaries are compiled with `-DCMAKE_CUDA_ARCHITECTURES=120` only. RTX 40xx/30xx and older cards will fail with `no kernel image is available`.
+- **NVIDIA driver for CUDA 13.5+**: older drivers will fail to initialize CUDA (tested on driver `621.01`).
+- **Missing CUDA DLLs or VC++ runtime**: the release archive does not include NVIDIA DLLs (`cudart64_13.dll`, `cublas64_13.dll`, `cublasLt64_13.dll`). Run `kit\windows\fetch-cuda135-dlls.ps1`, and make sure [VC++ 2015–2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) and Python 3.10+ are installed.
+- **CPU needs AVX2 + FMA + F16C**: host hot paths are compiled with `/arch:AVX2 /favor:AMD64 -D__F16C__=1`. CPUs without AVX2/F16C will crash with an illegal instruction error. Default `-PoolWorkers 5` assumes a 6-core CPU; adjust it for other core counts.
+- **16 GB VRAM assumed**: default `-VramReserveMiB 500` leaves minimal headroom. Cards with less than 16 GB VRAM will OOM or spill heavily. Even on 16 GB, close games/heavy GPU apps or raise `-VramReserveMiB` (e.g. `1000`–`1500`).
+- **32 GB system RAM assumed**: defaults (`-ResidentBudgetGiB 8.0`, `-Vision dynamic`, `-ConvCacheMiB 2048`) use ~12 GB RAM at idle and up to ~25 GB at 260K context. On 16 GB RAM machines, lower `-ResidentBudgetGiB` (or switch to `-RamMode mmap`) and pass `-Vision off`.
+- **Only `Qwen4-35B-A3B` (`qwen4exp`) is compiled in**: built with `-DBASALT_MODELS=qwen4exp`. Other `.basalt` model families will fail to load.
+- **Windows TDR reset on long prompts**: default Windows GPU timeout is 2s. If 256K prefill triggers a driver reset (`cudaErrorLaunchFailure`), apply `kit\windows\raise-tdr-delay.reg` (sets `TdrDelay` to 30s) and reboot.
+- **Model auto-detect and port**: `start-rhyolite.bat` picks the first `*.basalt` file in `models\` (or `..\models\`) and binds `127.0.0.1:8080`. Pass `-Model <path>` or `-Port <port>` to `start-rhyolite.ps1` to override.
+
 ## Changes from upstream
 
 - **Unrotated NVFP4 KV cache (`kv_nvfp4_norot=1`, default for `--kv nvfp4`)**: skips the 4 FWHT256 rotations per QSA layer and enables fused `gated_merge` + `attn_q8` in `record_qsa.cpp`. Reduces 256K KV cache from ~3.0 GiB (`int8`) to 1.77 GiB, keeping ~1,100 more experts in VRAM at 256K.
