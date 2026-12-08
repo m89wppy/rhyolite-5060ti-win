@@ -1,96 +1,73 @@
-# Rhyolite — RTX 5060 Ti 16 GB Windows Edition (`sm_120`)
+# rhyolite-5060ti-win
 
-> **Windows 11 + RTX 5060 Ti 16 GB + Ryzen 5 5600 (Zen 3) fork** of [Nesbesss/rhyolite](https://github.com/Nesbesss/rhyolite) with unrotated QAT NVFP4 256K KV cache (`+112%` vs stock Basalt at 256K, up to `297 t/s` @ 260K / `363 t/s` think / `497 t/s` peak), RAM-mode `kv_rescue`, Win32 `HIGH_PRIORITY_CLASS` + 1 ms timer + `K32QueryWorkingSetEx` warming, and 1-click Windows launchers.
-> 👉 **Start here:** **[WINDOWS_5060TI.md](WINDOWS_5060TI.md)** | Precompiled Windows `sm_120` binary: **[Releases](../../releases)**
+Windows 11 fork of [Nesbesss/rhyolite](https://github.com/Nesbesss/rhyolite) (based on [jesdga95/basalt](https://github.com/jesdga95/basalt)), stripped and tuned for running `Qwen4-35B-A3B` on a single RTX 5060 Ti 16 GB (`sm_120`) and Ryzen 5 5600 (Zen 3, AVX2) with 32 GB RAM.
 
----
+Prebuilt Windows binaries are available in [Releases](../../releases).
 
-**Run Qwen4-35B-A3B locally at up to ~258–585 tokens/sec on a single RTX 50-series GPU — with 100% exact quality and ~5 GB RAM.**
+## Setup (Prebuilt)
 
-Rhyolite is a tuned fork of [Basalt](https://github.com/jesdga95/basalt) focused on getting the maximum possible speed out of **Qwen4-35B-A3B** on **NVIDIA RTX 50-series** graphics cards (like the RTX 5060 Ti 16 GB, 5070, 5080, and 5090).
+1. Download and extract `rhyolite-5060ti-win-sm120.zip` from [Releases](../../releases).
+2. Install Python dependencies for the HTTP server:
+   ```powershell
+   pip install -r requirements.txt
+   ```
+3. Download NVIDIA CUDA 13.5.1 runtime DLLs into `bin\` (skip if CUDA 13.5 is already on `PATH`):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File kit\windows\fetch-cuda135-dlls.ps1
+   ```
+4. Download a `.basalt` model into `models\` (for example [Qwen4-35B-A3B-Unbound-Calib-NVFP4-Basalt](https://huggingface.co/sandpies/Qwen4-35B-A3B-Unbound-Calib-NVFP4-Basalt)):
+   ```powershell
+   pip install huggingface_hub
+   hf download sandpies/Qwen4-35B-A3B-Unbound-Calib-NVFP4-Basalt Qwen4-35B-A3B-Unbound-GPTQ-NVFP4-DFlash2-v071.basalt --local-dir models
+   ```
+5. Run `kit\windows\start-rhyolite.bat`.
+   - Web UI: `http://127.0.0.1:8080/`
+   - OpenAI / Anthropic API: `http://127.0.0.1:8080/v1`
 
-- **No quality loss:** Every answer is verified by the exact model — no shortcuts that make the model dumber.
-- **No custom model weights needed:** Uses the standard `.basalt` files directly (works with the official [Qwen4-35B-A3B](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) pack as well as compatible abliterated packs).
-- **Light on RAM & desktop-friendly:** Uses only **~5 GB of system RAM**, supports up to **512K context**, and leaves **~1+ GB of GPU memory free** so your desktop stays smooth.
+Default launcher settings: 256K max context, NVFP4 KV cache, DFlash 2 drafter, `--vram-reserve-mib 500`, `--resident-budget-gib 8.0`, `--ple-io direct`, `--vision dynamic` (vision encoder stays in pinned RAM until an image is sent).
 
----
+## Changes from upstream
 
-## Speed Benchmarks (RTX 5060 Ti 16 GB)
+- **Unrotated NVFP4 KV cache (`kv_nvfp4_norot=1`, default for `--kv nvfp4`)**: skips the 4 FWHT256 rotations per QSA layer and enables fused `gated_merge` + `attn_q8` in `record_qsa.cpp`. Reduces 256K KV cache from ~3.0 GiB (`int8`) to 1.77 GiB, keeping ~1,100 more experts in VRAM at 256K.
+- **RAM-mode `kv_rescue`**: extends `rescue_tail_mmap` in `serve/kv.cpp` to support `--resident-budget-gib` via RAM home exchange (`spare_release` / `spare_take`), avoiding SSD reads when KV grows to 256K.
+- **Windows scheduling and warming**: sets `HIGH_PRIORITY_CLASS` (`BASALT_NO_HIGH_PRIO=1` to disable) and `timeBeginPeriod(1)` (`BASALT_NO_WIN_TIMER=1`), raises Windows spin yield thresholds to 250 us, ports `--exp warm_mmap=3` to `K32QueryWorkingSetEx`, and adds `--exp ple_nolock=1` for non-admin RAM PLE.
+- **Target specialization**: compiled with `-DCMAKE_CUDA_ARCHITECTURES=120 -DBASALT_MODELS=qwen4exp`, `/arch:AVX2 /favor:AMD64` on hot host files, plus the upstream Basalt `gqa_attn` (`33c1881`) backport.
 
-Tested on a mid-range desktop (**RTX 5060 Ti 16 GB**, **Ryzen 5 5600**, **32 GB RAM**, **1 TB NVMe SSD**) with full elastic KV context enabled (up to **512K**). For context, **~250 tokens/sec is roughly 185 words per second** — faster than you can read.
+## Benchmarks
 
-| Everyday Task | Stock Basalt (`v0.7.0`) | **Rhyolite (Tuned)** | Speedup / Notes |
-|---|---:|---:|---|
-| **Coding Agents & Tool Use** *(multi-turn real work)* | 164 tok/s | **246–258 tok/s** *(peaks at 336)* | **+57% faster** than stock |
-| **Reasoning & Math** *(step-by-step thinking)* | — | **376 tok/s** *(peaks at 401)* | Instant reasoning chains |
-| **Writing Code** | — | **278 tok/s** *(peaks at 283)* | ~200+ words/sec |
-| **Creative / General Writing** | — | **165–180 tok/s** | Smooth, natural prose |
-| **Huge Conversations (64K context)** | — | **211 tok/s** *(reads 64K in ~7 sec)* | Fast even on massive prompts |
-| **Ultra-Long Context (420K–480K)** | — | **148–164 tok/s** *(reads 412K in ~48 sec, up to 8.6K t/s)* | Full 512K partitioned top-k & 32K auto-chunk prefill |
-| **Fastest Burst** *(lists / repetitive text)* | — | **564–585 tok/s** | Peak hardware speed |
+Hardware: Windows 11, RTX 5060 Ti 16 GB (GDDR7 OC 16,801 MHz, stock core 2,745 MHz), Ryzen 5 5600, 32 GB DDR4-3600, SATA SSD.
+Model: `Qwen4-35B-A3B-Unbound-GPTQ-NVFP4-DFlash2-v071.basalt`.
 
-- **100% exact accuracy:** Matches stock Basalt quality (**94.4% top-token match** vs. full-size unquantized BF16; **97.8%** on reasoning and **97.6%** on code).
-- **Works with uncensored/abliterated builds too:** Compatible compact `.basalt` builds (such as OrcaRouter abliterated) run at virtually the exact same speed (**~256 tok/s** agentic, **585 tok/s** peak).
+### 256K context comparison (`--vram-reserve-mib 850`, `--resident-budget-gib 8.0`)
 
-> Want all the detailed numbers, stock-clock comparisons, and kernel timings? See **[BENCHMARKS.md](BENCHMARKS.md)**.
+| Build / Config | Code (med / peak) | Think (med / peak) | 259K Prefill | 259K Turn 1 | 259K Turn 2 | NIAH |
+|---|---:|---:|---:|---:|---:|:---:|
+| Stock Basalt v0.7.1 (`int8` + DFlash 2) | 209.3 / 225.4 | 291.2 / 317.5 | 4,709 t/s | 83.8 t/s | 81.9 t/s | Pass |
+| Rhyolite (`int8` + MTP 1207) | 211.8 / 221.3 | 246.9 / 252.7 | 2,075 t/s | 98.3 t/s | 113.7 t/s | Pass |
+| Rhyolite (`int8` + DFlash 2) | 222.1 / 235.8 | 312.2 / 328.0 | 4,186 t/s | 98.5 t/s | 121.4 t/s | Pass |
+| This fork (`nvfp4` + DFlash 2) | 213.8 / 232.0 | 327.2 / 331.6 | 5,188 t/s | 124.5 t/s | 173.6 t/s | Pass |
 
----
+### Default launcher (`--vram-reserve-mib 500`, `--vision dynamic`)
 
-## Why Is It Faster? (Plain English)
+| Workload | Speed |
+|---|---:|
+| Repetitive / burst (`peak_count`) | 495 t/s |
+| Reasoning (`think`) | 320–363 t/s |
+| Code (`code`) | 232–263 t/s |
+| 12-domain mixed (`cache_bench`, 95.5% hit) | 192–204 t/s |
+| 260K context follow-up (Turn 3 code) | 252–297 t/s |
+| Real-world agentic coding (OpenCode, mixed prose/code) | 145–241 t/s |
 
-Rhyolite speeds up the biggest bottlenecks of running a 35B model on a 16 GB card without changing the model's answers:
+All experts stay in VRAM (11.5 GiB) + pinned RAM (5.4 GiB) with zero expert reads from disk. Vision uses 864 MiB of pinned RAM and 6 MiB VRAM.
 
-1. **Smarter GPU memory caching:** Qwen4-35B is too big to fit all at once in 16 GB VRAM. Rhyolite learns which parts of the model you use most and keeps them on your GPU (**95–97% hit rate**), swapping new parts in silently in the background with no stutters.
-2. **Faster final word selection:** Cuts the time spent scoring all 248,320 possible next words by **~25–28%** by quickly filtering out impossible words while still computing the exact score for every contender.
-3. **Faster multi-token drafting:** Predicts several words ahead at once using less GPU memory, freeing up room for ~195 extra model pieces directly on your graphics card.
-4. **Smooth 512K long conversations:** When a chat grows to 64K–512K tokens and needs more memory, Rhyolite quickly moves important model pieces inside GPU memory (~3 ms), scales its partitioned QSA top-k selector across the full 512K window, and unlocks 32K-token prefill chunks even in lean `--mmap-experts` mode (**+39–41% faster long-context prompt reading**).
-5. **PC & SSD tuning kit included:** Optional Linux setup scripts keep your GPU running smoothly and stop budget NVMe SSDs from throttling to a crawl mid-chat.
+## Build from source
 
----
+Requires Visual Studio 2022 (C++ desktop tools), CMake, Ninja, and CUDA 13.5 (`CUDA_PATH` or `..\cuda135`):
 
-## What You Need
-
-- **Graphics Card:** NVIDIA **RTX 50-series** (RTX 5060 Ti 16 GB, 5070, 5070 Ti, 5080, or 5090). *(Required for native NVFP4 support.)*
-- **OS:** Linux (64-bit) with CUDA 13+, CMake, Ninja, GCC 13+, and Python 3.12+.
-- **RAM:** 16–32 GB system RAM (~5 GB used by the server).
-- **Storage:** Fast NVMe SSD (~35 GB per model file).
-
----
-
-## Quick Start (3 Steps)
-
-### 1. Download & Build
-```bash
-git clone https://github.com/Nesbesss/rhyolite.git
-cd rhyolite
-./kit/build.sh
+```cmd
+kit\windows\build-windows-sm120.cmd
 ```
 
-### 2. Get the Qwen4-35B-A3B Model File
-```bash
-mkdir -p models
-hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir models
-```
+## License
 
-### 3. Start the Server
-```bash
-./kit/rhyolite-serve.sh --model models/Qwen4-35B-A3B-NVFP4.basalt
-```
-Open **`http://127.0.0.1:8080`** in your browser to chat, or point any OpenAI- or Anthropic-compatible app at **`http://127.0.0.1:8080/v1`**.
-
-- **Have extra RAM?** Add `--ram-mode max` to keep more of the model in RAM (+9.5 GB RAM) for a few extra percent speed.
-- **Want the full GPU & SSD speed tuning?** Follow **[TUNING.md](TUNING.md)** (includes [`kit/install-tuning.sh`](kit/install-tuning.sh)).
-
----
-
-## Deep-Dive Docs (For Power Users)
-
-- **[BENCHMARKS.md](BENCHMARKS.md)** — Full benchmark tables, optimization breakdown, memory measurements, and how to run the benchmark & exact-parity test suites.
-- **[TUNING.md](TUNING.md)** — RTX 50-series overclocking/power limits, Linux sysctl tweaks, and the NVMe keepawake fix for DRAM-less SSDs.
-- **[docs/UPSTREAM_README.md](docs/UPSTREAM_README.md)** — Original Basalt documentation.
-
----
-
-## Credits & License
-
-Rhyolite is a fork of [**Basalt**](https://github.com/jesdga95/basalt) (MIT License, Copyright © 2026 Jesús Gulfo), keeping the full upstream git history, [`LICENSE`](LICENSE), and [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES). All Rhyolite changes are released under the **MIT License**.
+MIT License. Upstream docs and credits: [Nesbesss/rhyolite](https://github.com/Nesbesss/rhyolite), [jesdga95/basalt](https://github.com/jesdga95/basalt), [docs/UPSTREAM_README.md](docs/UPSTREAM_README.md), [LICENSE](LICENSE).
